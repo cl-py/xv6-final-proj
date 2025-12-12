@@ -16,6 +16,7 @@
 #include "mmu.h"
 #include "proc.h"
 #include "x86.h"
+#include "defs.h"
 
 static void consputc(int);
 
@@ -196,24 +197,105 @@ consputc(int c)
 }
 
 #define INPUT_BUF 128
+#define MAX_COMMANDS 20
 struct {
   struct spinlock lock;
-  char buf[INPUT_BUF];
+  char commands[MAX_COMMANDS][INPUT_BUF];
+  char buf[INPUT_BUF]; // stores current characters being typed
   uint r;  // Read index
   uint w;  // Write index
   uint e;  // Edit index
+  uint curr_cmd;
 } input;
 
 #define C(x)  ((x)-'@')  // Control-x
+
+void 
+cmd_up(void)
+{
+	input.curr_cmd--;
+		
+}
 
   void
 consoleintr(int (*getc)(void))
 {
   int c;
 
+  enum{
+	  NONE,
+	  SEEN,
+	  BRACKET
+  };
+  static int state = NONE;
+
   acquire(&input.lock);
+
   while((c = getc()) >= 0){
+
+	if (state != NONE){
+		if (state == SEEN){
+			if (c == '['){
+				state = BRACKET;
+				continue;
+			}
+			else{
+				state = NONE;
+				continue;
+			}
+		}
+		else if (state == BRACKET){
+			if (c == 'A'){
+				if (input.curr_cmd > 0){
+					input.curr_cmd--;
+				}
+				while (input.e != input.w){
+					input.e--;
+					consputc(BACKSPACE);
+				}
+				char *cmd = input.commands[input.curr_cmd];
+				int len = strlen(cmd);
+				for (int i = 0; i < len; i++){
+					input.buf[(input.w + i) % INPUT_BUF] = cmd[i];
+				}
+				input.e = input.w + len;
+				for (int i = 0; i < len; i++){
+					consputc(input.buf[i]);
+				}
+			}
+			else if (c == 'B'){
+				if (input.curr_cmd < MAX_COMMANDS - 1){
+					input.curr_cmd++;
+					
+					while (input.e != input.w){
+						input.e--;
+						consputc(BACKSPACE);
+					}
+					char *cmd = input.commands[input.curr_cmd];
+					int len = strlen(cmd);
+					
+					for (int i = 0; i < len; i++){
+						input.buf[(input.w + i) % INPUT_BUF] = cmd[i];
+					}
+					input.e = input.w + len;
+					
+					for (int i = 0; i < len; i++){
+						consputc(cmd[i]);
+					}
+				}
+				//state = NONE;
+				//continue;
+				
+			}
+			state = NONE;
+			continue;
+		}
+	}
+
     switch(c){
+	    case 27: // escape key
+		    state = SEEN;
+		    continue;
     case C('Z'): // reboot
       lidt(0,0);
       break;
@@ -234,12 +316,34 @@ consoleintr(int (*getc)(void))
       }
       break;
     default:
-      if (c != 0 && input.e-input.r < INPUT_BUF) {
+      //cprintf("<%d>",c);
+      if (c != 0 && input.e-input.r < INPUT_BUF) { // if buffer is full, ignore character.
         c = (c == '\r') ? '\n' : c;
-        input.buf[input.e++ % INPUT_BUF] = c;
-        consputc(c);
-        if (c == '\n' || c == C('D') || input.e == input.r+INPUT_BUF) {
-          input.w = input.e;
+        input.buf[input.e++ % INPUT_BUF] = c; // character stored at current edit index.
+        consputc(c); // print to console
+	
+
+        if (c == '\n') {
+		int len = input.e - input.w - 1; // subtract 1 for \n
+		if (len < 0){
+			len = 0;
+		}
+
+		if (len >= INPUT_BUF){
+			len = INPUT_BUF - 1;
+		}
+		for (int i = 0; i < len; i++){
+			input.commands[input.curr_cmd][i] = input.buf[(input.w+i) % INPUT_BUF];
+		}
+		input.commands[input.curr_cmd][len] = 0; // null terminate
+
+		
+		if (input.curr_cmd < MAX_COMMANDS - 1){
+			input.curr_cmd++;
+		}
+		cprintf("HISTORY: [%s]\n", input.commands[input.curr_cmd]);
+          
+	  input.w = input.e; // "clear" buffer.
           wakeup(&input.r);
         }
       }
@@ -311,6 +415,7 @@ consoleinit(void)
   devsw[CONSOLE].write = consolewrite;
   devsw[CONSOLE].read = consoleread;
   cons.locking = 1;
+  input.curr_cmd = 0;
 
   ioapicenable(IRQ_KBD, 0);
 }

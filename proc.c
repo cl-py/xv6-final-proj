@@ -74,6 +74,12 @@ found:
   p->context->rip = (addr_t)forkret;
 
   // TODO: hw4: initialize the mmap metadata for each new process
+  p->mmaptop = (char*)MMAPBASE;
+  p->mmapcount = 0;
+  for (uint i = 0; i < 10; i++){
+	  p->mmaps[i].fd = -1;
+	  p->mmaps[i].start = 0;
+  }
 
   return p;
 }
